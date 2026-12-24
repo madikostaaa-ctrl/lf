@@ -44,6 +44,15 @@
         return false;
     }
 
+    function getDefaultPlayer() {
+        try {
+            if (window.Lampa && Lampa.Storage) {
+                return Lampa.Storage.get('lordfilm_cvh_player', 'default');
+            }
+        } catch (e) {}
+        return 'default';
+    }
+
     function decodeEntities(str) {
         if (!str) return '';
         return String(str)
@@ -412,13 +421,31 @@
                 description: 'Какой формат запускать по умолчанию при значении «Авто»'
             }
         });
+
+        Lampa.SettingsApi.addParam({
+            component: PLUGIN_ID,
+            param: {
+                name: 'lordfilm_cvh_player',
+                type: 'select',
+                values: {
+                    default: 'Как в настройках Lampa',
+                    lampa: 'Встроенный Lampa Player',
+                    android: 'Внешний Android (Vimu и др.)'
+                },
+                default: 'default'
+            },
+            field: {
+                name: 'Плеер по умолчанию',
+                description: 'В каком плеере открывать видео с LordFilm при обычном нажатии'
+            }
+        });
     }
 
     function registerManifest() {
         if (!Lampa.Manifest) return;
         var entry = {
             type: 'video',
-            version: '1.0.0',
+            version: '1.1.0',
             name: 'LordFilm',
             description: 'Просмотр с dd.lord2026film.ru (CDNVideoHub) без прокси',
             component: PLUGIN_ID
@@ -717,9 +744,10 @@
             return key;
         }
 
-        function playItem(item, voiceLabel, displayTitle) {
+        function fetchVideoQuality(item, onLoaded, onFail) {
             if (!item || !item.vkId) {
                 if (Lampa.Noty) Lampa.Noty.show('Не найден идентификатор видеопотока');
+                if (onFail) onFail();
                 return;
             }
 
@@ -739,6 +767,7 @@
                     setLoader(false);
                     if (!resp || !resp.sources) {
                         if (Lampa.Noty) Lampa.Noty.show('Балансер не вернул ссылки на видео');
+                        if (onFail) onFail();
                         return;
                     }
 
@@ -746,40 +775,194 @@
                     var qKeys = Object.keys(quality);
                     if (!qKeys.length) {
                         if (Lampa.Noty) Lampa.Noty.show('Нет доступных потоков для этой озвучки');
+                        if (onFail) onFail();
                         return;
                     }
 
-                    var streamUrl = pickInitialUrl(quality, state.selectedQuality, getPreferHls());
-                    var hash = getTimelineHash(item, voiceLabel);
-                    var timeline = Lampa.Timeline && typeof Lampa.Timeline.view === 'function'
-                        ? Lampa.Timeline.view(hash)
-                        : { hash: hash, time: 0, duration: 0, percent: 0 };
-
-                    var playObj = {
-                        title: displayTitle,
-                        url: streamUrl,
-                        quality: quality,
-                        timeline: timeline
-                    };
-
-                    if (state.selectedQuality !== 'auto' && quality[state.selectedQuality]) {
-                        try {
-                            if (Lampa.Storage) Lampa.Storage.set('video_quality_default', state.selectedQuality);
-                        } catch (e) {}
-                    }
-
-                    if (Lampa.Player) {
-                        Lampa.Player.play(playObj);
-                        if (typeof Lampa.Player.playlist === 'function') {
-                            Lampa.Player.playlist([playObj]);
-                        }
-                    }
+                    onLoaded(quality);
                 },
                 function (err) {
                     setLoader(false);
                     if (Lampa.Noty) Lampa.Noty.show(formatError(err, 'Не удалось получить поток видео'));
+                    if (onFail) onFail();
                 }
             );
+        }
+
+        function launchPlayback(item, voiceLabel, displayTitle, quality, opts) {
+            opts = opts || {};
+            var chosenQuality = opts.forcedQuality || (state.selectedQuality !== 'auto' ? state.selectedQuality : '');
+            var streamUrl = pickInitialUrl(quality, chosenQuality || 'auto', getPreferHls());
+            var mode = (opts.playerMode && opts.playerMode !== 'default') ? opts.playerMode : getDefaultPlayer();
+
+            var playQuality = quality;
+            if (chosenQuality && quality[chosenQuality]) {
+                if (mode === 'android') {
+                    playQuality = {};
+                    playQuality[chosenQuality] = quality[chosenQuality];
+                } else {
+                    try {
+                        if (Lampa.Storage) Lampa.Storage.set('video_quality_default', chosenQuality);
+                    } catch (e) {}
+                }
+            }
+
+            var hash = getTimelineHash(item, voiceLabel);
+            var timeline = Lampa.Timeline && typeof Lampa.Timeline.view === 'function'
+                ? Lampa.Timeline.view(hash)
+                : { hash: hash, time: 0, duration: 0, percent: 0 };
+
+            var playObj = {
+                title: displayTitle,
+                url: streamUrl,
+                quality: playQuality,
+                timeline: timeline
+            };
+
+            if (mode === 'lampa' || mode === 'android') {
+                playObj.launch_player = mode;
+                if (Lampa.Player && typeof Lampa.Player.runas === 'function') {
+                    Lampa.Player.runas(mode);
+                }
+            }
+
+            if (Lampa.Player) {
+                Lampa.Player.play(playObj);
+                if (typeof Lampa.Player.playlist === 'function') {
+                    Lampa.Player.playlist([playObj]);
+                }
+            }
+        }
+
+        function playItem(item, voiceLabel, displayTitle, opts) {
+            fetchVideoQuality(item, function (quality) {
+                launchPlayback(item, voiceLabel, displayTitle, quality, opts);
+            });
+        }
+
+        function openQualityPicker(item, voiceLabel, displayTitle, playerMode, returnController) {
+            var targetLabel = playerMode === 'lampa'
+                ? 'Lampa Player'
+                : (playerMode === 'android' ? 'Vimu / внешний' : 'Плеер по умолчанию');
+
+            fetchVideoQuality(
+                item,
+                function (quality) {
+                    var keys = Object.keys(quality);
+                    var items = [];
+                    for (var i = 0; i < keys.length; i++) {
+                        items.push({
+                            title: keys[i],
+                            subtitle: targetLabel,
+                            qualityKey: keys[i]
+                        });
+                    }
+
+                    if (!Lampa.Select || typeof Lampa.Select.show !== 'function') {
+                        launchPlayback(item, voiceLabel, displayTitle, quality, { playerMode: playerMode });
+                        return;
+                    }
+
+                    Lampa.Select.show({
+                        title: 'Выберите качество',
+                        items: items,
+                        onBack: function () {
+                            if (Lampa.Controller) Lampa.Controller.toggle(returnController);
+                        },
+                        onSelect: function (q) {
+                            if (Lampa.Select && typeof Lampa.Select.close === 'function') Lampa.Select.close();
+                            if (Lampa.Controller) Lampa.Controller.toggle(returnController);
+                            launchPlayback(item, voiceLabel, displayTitle, quality, {
+                                playerMode: playerMode,
+                                forcedQuality: q.qualityKey
+                            });
+                        }
+                    });
+                },
+                function () {
+                    if (Lampa.Controller) Lampa.Controller.toggle(returnController);
+                }
+            );
+        }
+
+        function openItemMenu(item, voiceLabel, displayTitle) {
+            if (!Lampa.Select || typeof Lampa.Select.show !== 'function') {
+                playItem(item, voiceLabel, displayTitle);
+                return;
+            }
+
+            var enabled = (Lampa.Controller && typeof Lampa.Controller.enabled === 'function' && Lampa.Controller.enabled())
+                ? Lampa.Controller.enabled().name
+                : 'content';
+            var hash = getTimelineHash(item, voiceLabel);
+            var tlView = (Lampa.Timeline && typeof Lampa.Timeline.view === 'function')
+                ? Lampa.Timeline.view(hash)
+                : { hash: hash, time: 0, duration: 0, percent: 0 };
+            var isWatched = Boolean(tlView && tlView.percent >= 90);
+
+            var menu = [
+                {
+                    title: 'Смотреть в Lampa Player',
+                    subtitle: 'Встроенный плеер (выбор качества внутри)',
+                    action: 'play_lampa'
+                },
+                {
+                    title: 'Смотреть в Vimu / внешнем плеере',
+                    subtitle: 'Внешний Android-плеер',
+                    action: 'play_android'
+                },
+                {
+                    title: 'Выбрать качество (Lampa Player)',
+                    subtitle: 'Показать доступные разрешения',
+                    action: 'quality_lampa'
+                },
+                {
+                    title: 'Выбрать качество (Vimu / внешний)',
+                    subtitle: 'Запустить нужное качество во внешнем плеере',
+                    action: 'quality_android'
+                },
+                {
+                    title: isWatched ? 'Сбросить отметку просмотра' : 'Отметить просмотренным',
+                    action: isWatched ? 'unmark_watched' : 'mark_watched'
+                }
+            ];
+
+            Lampa.Select.show({
+                title: voiceLabel,
+                items: menu,
+                onBack: function () {
+                    if (Lampa.Controller) Lampa.Controller.toggle(enabled);
+                },
+                onSelect: function (a) {
+                    if (!a || !a.action) {
+                        if (Lampa.Controller) Lampa.Controller.toggle(enabled);
+                        return;
+                    }
+
+                    if (a.action === 'play_lampa') {
+                        if (Lampa.Controller) Lampa.Controller.toggle(enabled);
+                        playItem(item, voiceLabel, displayTitle, { playerMode: 'lampa' });
+                    } else if (a.action === 'play_android') {
+                        if (Lampa.Controller) Lampa.Controller.toggle(enabled);
+                        playItem(item, voiceLabel, displayTitle, { playerMode: 'android' });
+                    } else if (a.action === 'quality_lampa') {
+                        openQualityPicker(item, voiceLabel, displayTitle, 'lampa', enabled);
+                    } else if (a.action === 'quality_android') {
+                        openQualityPicker(item, voiceLabel, displayTitle, 'android', enabled);
+                    } else if (a.action === 'mark_watched' || a.action === 'unmark_watched') {
+                        if (Lampa.Timeline && typeof Lampa.Timeline.update === 'function') {
+                            Lampa.Timeline.update({
+                                hash: hash,
+                                percent: a.action === 'mark_watched' ? 100 : 0,
+                                time: 0,
+                                duration: 0
+                            });
+                        }
+                        if (Lampa.Controller) Lampa.Controller.toggle(enabled);
+                        renderList();
+                    }
+                }
+            });
         }
 
         function renderList() {
@@ -869,6 +1052,11 @@
                     el.on('hover:enter', function () {
                         lastFocus = el[0];
                         playItem(item, voiceLabel, playTitle);
+                    });
+
+                    el.on('hover:long', function () {
+                        lastFocus = el[0];
+                        openItemMenu(item, voiceLabel, playTitle);
                     });
 
                     if (!firstNode) firstNode = el[0];
