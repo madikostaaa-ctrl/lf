@@ -438,10 +438,30 @@
     }
 
     function createComponent(object) {
+        var self = this;
         var network = new Lampa.Reguest();
         var explorer = new Lampa.Explorer(object);
         var filter = new Lampa.Filter(object);
         var scroll = new Lampa.Scroll({ mask: true, over: true });
+
+        function setLoader(status) {
+            if (self.activity && typeof self.activity.loader === 'function') {
+                self.activity.loader(status);
+            }
+        }
+
+        function toggleActivity() {
+            if (self.activity && typeof self.activity.toggle === 'function') {
+                self.activity.toggle();
+            }
+        }
+
+        function isContentController() {
+            var enabled = Lampa.Controller && typeof Lampa.Controller.enabled === 'function'
+                ? Lampa.Controller.enabled()
+                : null;
+            return Boolean(enabled && enabled.name === 'content');
+        }
 
         var movie = object.movie || {};
         var domain = getDomain();
@@ -530,20 +550,21 @@
         function showLoading(text) {
             scroll.clear();
             scroll.append($('<div class="lordfilm-cvh-empty"><div class="lordfilm-cvh-empty__title">Загрузка...</div><div>' + (text || 'Подключаемся к ' + domain) + '</div></div>'));
-            if (Lampa.Activity) Lampa.Activity.loader(true);
+            setLoader(true);
         }
 
         function showEmpty(title, subtitle) {
             scroll.clear();
-            if (Lampa.Activity) Lampa.Activity.loader(false);
+            setLoader(false);
             var box = $('<div class="lordfilm-cvh-empty"></div>');
             box.append($('<div class="lordfilm-cvh-empty__title"></div>').text(title || 'Ничего не найдено'));
             if (subtitle) box.append($('<div></div>').text(subtitle));
             scroll.append(box);
-            if (Lampa.Controller && Lampa.Controller.enabled().name === 'content') {
-                Lampa.Controller.collectionSet(explorer.render(true));
-                Lampa.Controller.collectionFocus(filter.render().find('.selector').first()[0] || false, explorer.render(true));
+            if (isContentController()) {
+                Lampa.Controller.collectionSet(scroll.render(), explorer.render(true));
+                Lampa.Controller.collectionFocus(filter.render().find('.selector').first()[0] || false, scroll.render(true));
             }
+            toggleActivity();
         }
 
         function updateFilter() {
@@ -702,7 +723,7 @@
                 return;
             }
 
-            if (Lampa.Activity) Lampa.Activity.loader(true);
+            setLoader(true);
             var apiUrl = CVH_API_BASE + '/video/' + encodeURIComponent(item.vkId);
             var headers = {
                 'User-Agent': DEFAULT_UA,
@@ -715,7 +736,7 @@
                 'json',
                 headers,
                 function (resp) {
-                    if (Lampa.Activity) Lampa.Activity.loader(false);
+                    setLoader(false);
                     if (!resp || !resp.sources) {
                         if (Lampa.Noty) Lampa.Noty.show('Балансер не вернул ссылки на видео');
                         return;
@@ -755,7 +776,7 @@
                     }
                 },
                 function (err) {
-                    if (Lampa.Activity) Lampa.Activity.loader(false);
+                    setLoader(false);
                     if (Lampa.Noty) Lampa.Noty.show(formatError(err, 'Не удалось получить поток видео'));
                 }
             );
@@ -763,7 +784,7 @@
 
         function renderList() {
             scroll.clear();
-            if (Lampa.Activity) Lampa.Activity.loader(false);
+            setLoader(false);
 
             var all = (state.playlist && state.playlist.items) ? state.playlist.items : [];
             if (!all.length) {
@@ -855,10 +876,11 @@
                 })(listItems[k]);
             }
 
-            if (Lampa.Controller && Lampa.Controller.enabled().name === 'content') {
-                Lampa.Controller.collectionSet(explorer.render(true));
-                Lampa.Controller.collectionFocus(lastFocus || firstNode || false, explorer.render(true));
+            if (isContentController()) {
+                Lampa.Controller.collectionSet(scroll.render(), explorer.render(true));
+                Lampa.Controller.collectionFocus(lastFocus || firstNode || false, scroll.render(true));
             }
+            toggleActivity();
         }
 
         function loadPlaylist(meta) {
@@ -1018,22 +1040,22 @@
         function startController() {
             Lampa.Controller.add('content', {
                 toggle: function () {
-                    Lampa.Controller.collectionSet(explorer.render(true));
-                    Lampa.Controller.collectionFocus(lastFocus || false, explorer.render(true));
+                    Lampa.Controller.collectionSet(scroll.render(), explorer.render(true));
+                    Lampa.Controller.collectionFocus(lastFocus || false, scroll.render(true));
                 },
                 up: function () {
-                    if (Navigator.canmove('up')) Navigator.move('up');
+                    if (typeof Navigator !== 'undefined' && Navigator.canmove('up')) Navigator.move('up');
                     else Lampa.Controller.toggle('head');
                 },
                 down: function () {
-                    if (Navigator.canmove('down')) Navigator.move('down');
+                    if (typeof Navigator !== 'undefined' && Navigator.canmove('down')) Navigator.move('down');
                 },
                 left: function () {
-                    if (Navigator.canmove('left')) Navigator.move('left');
+                    if (typeof Navigator !== 'undefined' && Navigator.canmove('left')) Navigator.move('left');
                     else Lampa.Controller.toggle('menu');
                 },
                 right: function () {
-                    if (Navigator.canmove('right')) Navigator.move('right');
+                    if (typeof Navigator !== 'undefined' && Navigator.canmove('right')) Navigator.move('right');
                 },
                 back: function () {
                     Lampa.Activity.backward();
@@ -1046,6 +1068,12 @@
             injectStyles();
             explorer.appendHead(filter.render());
             explorer.appendFiles(scroll.render());
+            if (typeof scroll.minus === 'function') {
+                scroll.minus(explorer.render().find('.explorer__files-head'));
+            }
+            filter.render().find('.selector').on('hover:focus', function (e) {
+                lastFocus = e.target;
+            });
             updateFilter();
             doSearch(searchQuery);
             return this.render();
